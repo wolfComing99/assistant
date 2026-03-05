@@ -1,0 +1,6 @@
+funasr
+modelscope
+funasr_onnx
+sounddevice
+soundfile
+numpy 

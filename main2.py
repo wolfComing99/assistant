@@ -1,0 +1,220 @@
+import time
+import numpy as np
+import sounddevice as sd
+import threading
+from enum import Enum
+from queue import Queue, Empty
+from config import WAKEUP_KEYWORDS, SAMPLE_RATE, ENERGY_THRESHOLD, paraformer, punc
+from funasr_onnx import CT_Transformer, Paraformer
+
+
+# ==============================
+# 状态机
+# ==============================
+
+class State(Enum):
+    LISTEN_WAKEUP = 0
+    DIALOG_MODE = 1
+
+
+# ==============================
+# 语音助手
+# ==============================
+
+class VoiceAssistant:
+
+    def __init__(self):
+
+        print("正在加载模型...")
+        self.asr = Paraformer(paraformer, batch_size=1, quantize=True)
+        self.ct = CT_Transformer(punc)
+        print("模型加载完成。")
+
+        self.energy_threshold = ENERGY_THRESHOLD
+
+        # 线程安全队列
+        self.audio_queue = Queue()
+
+        # 状态机
+        self.state = State.LISTEN_WAKEUP
+
+        # 控制变量
+        self.running = True
+
+        # 当前句缓存
+        self.current_sentence = []
+
+        # 静音检测
+        self.silence_blocks = 0
+        self.silence_limit_sentence = 15        # 句子结束判断（约0.45s）
+        self.silence_limit_dialog = 200        # 对话超时退出（约6s）
+
+        self.dialog_silence_blocks = 0
+
+
+    # ==============================
+    # 基础工具函数
+    # ==============================
+
+    def contains_wakeup_keyword(self, text: str) -> bool:
+        return any(kw in text for kw in WAKEUP_KEYWORDS)
+
+    def is_speech(self, frame: np.ndarray) -> bool:
+        rms = np.sqrt(np.mean(frame ** 2))
+        return rms > self.energy_threshold
+
+
+    # ==============================
+    # 音频采集回调
+    # ==============================
+
+    def audio_callback(self, indata, frames, time_info, status):
+        if status:
+            print(status)
+
+        chunk = indata[:, 0].astype(np.float32)
+        self.audio_queue.put(chunk)
+
+
+    # ==============================
+    # 后台检测线程
+    # ==============================
+
+    def detection_worker(self):
+
+        print("后台线程已启动")
+
+        while self.running:
+
+            try:
+                chunk = self.audio_queue.get(timeout=0.1)
+            except Empty:
+                continue
+
+            if self.is_speech(chunk):
+                self.current_sentence.append(chunk)
+                self.silence_blocks = 0
+                if self.state == State.DIALOG_MODE:
+                    self.dialog_silence_blocks = 0
+            else:
+                self.silence_blocks += 1
+                if self.state == State.DIALOG_MODE:
+                    self.dialog_silence_blocks += 1
+
+            # ==========================
+            # 句子结束判定
+            # ==========================
+
+            if self.silence_blocks < self.silence_limit_sentence:
+                continue
+
+            if self.current_sentence:
+                sentence_audio = np.concatenate(self.current_sentence)
+                self.current_sentence = []
+                self.silence_blocks = 0
+
+                text = self.asr(sentence_audio)
+                if text:
+                    text = text[0]["preds"]
+                else:
+                    continue
+
+                if len(text) >= 2:
+                    text = self.ct(text)[0]
+
+                print(f"[识别结果] {text}")
+
+                self.process_text(text)
+
+            # ==========================
+            # 对话模式静音超时
+            # ==========================
+
+            if self.state == State.DIALOG_MODE:
+                if self.dialog_silence_blocks > self.silence_limit_dialog:
+                    print("⏳ 长时间未说话，退出对话模式")
+                    self.state = State.LISTEN_WAKEUP
+                    self.dialog_silence_blocks = 0
+
+
+    # ==============================
+    # 文本处理（状态机核心）
+    # ==============================
+
+    def process_text(self, text: str):
+
+        if self.state == State.LISTEN_WAKEUP:
+
+            if self.contains_wakeup_keyword(text):
+                print("✅ 唤醒成功，进入对话模式")
+                self.state = State.DIALOG_MODE
+                self.handle_dialog(text)
+            else:
+                print("未检测到唤醒词")
+
+        elif self.state == State.DIALOG_MODE:
+
+            # 用户主动退出
+            if "退出" in text or "结束" in text:
+                print("👋 已退出对话模式")
+                self.state = State.LISTEN_WAKEUP
+                return
+
+            # 正常多轮交互
+            self.handle_dialog(text)
+
+
+    # ==============================
+    # 对话处理（未来可接LLM）
+    # ==============================
+
+    def handle_dialog(self, text: str):
+
+        print(f"[用户] {text}")
+
+        # 现在是规则响应，未来这里直接接 LLM
+        if "时间" in text:
+            from datetime import datetime
+            now = datetime.now().strftime("%Y年%m月%d日 %H点%M分")
+            response = f"当前时间是 {now}"
+        else:
+            response = "我正在认真听你说。"
+
+        print(f"[助手] {response}")
+
+
+    # ==============================
+    # 主函数
+    # ==============================
+
+    def run(self):
+
+        thread = threading.Thread(
+            target=self.detection_worker,
+            daemon=True
+        )
+        thread.start()
+
+        with sd.InputStream(
+            channels=1,
+            samplerate=SAMPLE_RATE,
+            callback=self.audio_callback,
+            blocksize=int(SAMPLE_RATE * 0.03),
+        ):
+            print("🎙 开始监听唤醒词...")
+            try:
+                while self.running:
+                    time.sleep(0.5)
+            except KeyboardInterrupt:
+                self.running = False
+
+        print("程序结束")
+
+
+# ==============================
+# 入口
+# ==============================
+
+if __name__ == "__main__":
+    assistant = VoiceAssistant()
+    assistant.run()
