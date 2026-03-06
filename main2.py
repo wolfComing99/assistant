@@ -4,6 +4,7 @@ import sounddevice as sd
 import threading
 from enum import Enum
 from queue import Queue, Empty
+from LLM.LLM import LLM
 from config import WAKEUP_KEYWORDS, SAMPLE_RATE, ENERGY_THRESHOLD, paraformer, punc
 from funasr_onnx import CT_Transformer, Paraformer
 
@@ -28,6 +29,7 @@ class VoiceAssistant:
         print("正在加载模型...")
         self.asr = Paraformer(paraformer, batch_size=1, quantize=True)
         self.ct = CT_Transformer(punc)
+        self.llm = LLM()
         print("模型加载完成。")
 
         self.energy_threshold = ENERGY_THRESHOLD
@@ -165,23 +167,16 @@ class VoiceAssistant:
 
 
     # ==============================
-    # 对话处理（未来可接LLM）
+    # 对话处理
     # ==============================
+      
+    def handle_dialog(self, text):
 
-    def handle_dialog(self, text: str):
+        print("用户:", text)
 
-        print(f"[用户] {text}")
+        reply = self.llm.chat(text)
 
-        # 现在是规则响应，未来这里直接接 LLM
-        if "时间" in text:
-            from datetime import datetime
-            now = datetime.now().strftime("%Y年%m月%d日 %H点%M分")
-            response = f"当前时间是 {now}"
-        else:
-            response = "我正在认真听你说。"
-
-        print(f"[助手] {response}")
-
+        print("助手:", reply)
 
     # ==============================
     # 主函数
