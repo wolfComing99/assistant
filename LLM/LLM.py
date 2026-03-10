@@ -19,7 +19,7 @@ class LLM:
             api_key=api_key,
         )
 
-        # 语音助手 system prompt（已修复拼接问题）
+        # 语音助手 system prompt=
         self.system_prompt = (
             "你是一个语音助手。"
             "内容不能瞎编，要基于事实。"
