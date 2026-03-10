@@ -1,6 +1,8 @@
 import time
 import numpy as np
 import sounddevice as sd
+import os
+import soundfile as sf
 import threading
 from config import WAKEUP_KEYWORDS, SAMPLE_RATE, DEVICE, ENERGY_THRESHOLD, vad, paraformer, punc, streaming
 from funasr_onnx import CT_Transformer, Paraformer
@@ -108,21 +110,19 @@ class VoiceAssistant:
                         print("⚠️ ASR 未返回文本结果。")
                     if len(text) >= 2:
                         text = self.ct(text)[0]
-                    '''
                     #=================================================
-                    # debug_dir = "debug_audio"
-                    # os.makedirs(debug_dir, exist_ok=True)
-                    # timestamp = time.strftime("%Y%m%d-%H%M%S")
-                    # base_name = f"buf_{timestamp}"
-                    # wav_path = os.path.join(debug_dir, f"{base_name}.wav")
-                    # txt_path = os.path.join(debug_dir, f"{base_name}.txt")
-                    # sf.write(wav_path, buf, samplerate=16000)
-                    # print(f"[DEBUG] 音频已保存: {wav_path}")
-                    # with open(txt_path, "w", encoding="utf-8") as f:
-                    #     f.write(text)
-                    # print(f"[DEBUG] 文本已保存: {txt_path}")
+                    debug_dir = "debug_audio"
+                    os.makedirs(debug_dir, exist_ok=True)
+                    timestamp = time.strftime("%Y%m%d-%H%M%S")
+                    base_name = f"buf_{timestamp}"
+                    wav_path = os.path.join(debug_dir, f"{base_name}.wav")
+                    txt_path = os.path.join(debug_dir, f"{base_name}.txt")
+                    sf.write(wav_path, buf, samplerate=16000)
+                    print(f"[DEBUG] 音频已保存: {wav_path}")
+                    with open(txt_path, "w", encoding="utf-8") as f:
+                        f.write(text)
+                    print(f"[DEBUG] 文本已保存: {txt_path}")
                     #=================================================
-                    '''
                     print(f"[唤醒识别结果] {text}")
                     if self.contains_wakeup_keyword(text):
                         print("✅ 唤醒成功！")

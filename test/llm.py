@@ -1,5 +1,5 @@
 from LLM.LLM import LLM
-
+from LLM.LLMApi import call_chatbot
 
 assist = LLM()
 # 从键盘读入文本指令

@@ -9,7 +9,10 @@ from modelscope import snapshot_download
 # model = 'iic/speech_fsmn_vad_zh-cn-16k-common-pytorch'
 
 # 实时ASR 模型
-model = 'iic/speech_paraformer-large_asr_nat-zh-cn-16k-common-vocab8404-online'
+# model = 'iic/speech_paraformer-large_asr_nat-zh-cn-16k-common-vocab8404-online'
+
+
+model = 'iic/SenseVoiceSmall'
 model_dir = snapshot_download(
     model,
     cache_dir='./models'  # 会自动创建子文件夹

@@ -5,8 +5,8 @@ import threading
 from enum import Enum
 from queue import Queue, Empty
 from LLM.LLM import LLM
-from config import WAKEUP_KEYWORDS, SAMPLE_RATE, ENERGY_THRESHOLD, paraformer, punc
-from funasr_onnx import CT_Transformer, Paraformer
+from config import WAKEUP_KEYWORDS, SAMPLE_RATE, ENERGY_THRESHOLD, DEVICE_INPUT_INDEX, PARAFORMER, PUNC, VAD
+from funasr_onnx import CT_Transformer, Paraformer, Fsmn_vad_online
 
 
 # ==============================
@@ -27,9 +27,12 @@ class VoiceAssistant:
     def __init__(self):
 
         print("正在加载模型...")
-        self.asr = Paraformer(paraformer, batch_size=1, quantize=True)
-        self.ct = CT_Transformer(punc)
+        self.asr = Paraformer(PARAFORMER, batch_size=1, quantize=True)
+        self.ct = CT_Transformer(PUNC)
+        self.vad = Fsmn_vad_online(VAD, batch_size=1, quantize=True)
         self.llm = LLM()
+        self.cache = {'in_cache': []}
+        self.flag = False
         print("模型加载完成。")
 
         self.energy_threshold = ENERGY_THRESHOLD
@@ -61,10 +64,22 @@ class VoiceAssistant:
     def contains_wakeup_keyword(self, text: str) -> bool:
         return any(kw in text for kw in WAKEUP_KEYWORDS)
 
-    def is_speech(self, frame: np.ndarray) -> bool:
-        rms = np.sqrt(np.mean(frame ** 2))
-        return rms > self.energy_threshold
-
+    # def is_speech(self, frame: np.ndarray) -> bool:
+    #     rms = np.sqrt(np.mean(frame ** 2))
+    #     return rms > self.energy_threshold
+    
+    def is_speech(self, chunk, cache) -> bool:
+        # 使用 VAD 模型判断是否有语音
+        res = self.vad(audio_in=chunk, param_dict=cache)
+        # print(f"VAD 输出: {res}")
+        if res:
+            print(res)
+            for star, end in res[0]:
+                if star >= 0 and end == -1:
+                    self.flag = True
+                elif end >= 0 and star == -1:
+                    self.flag = False
+        return self.flag  
 
     # ==============================
     # 音频采集回调
@@ -92,8 +107,8 @@ class VoiceAssistant:
                 chunk = self.audio_queue.get(timeout=0.1)
             except Empty:
                 continue
-
-            if self.is_speech(chunk):
+            
+            if self.is_speech(chunk, self.cache):
                 self.current_sentence.append(chunk)
                 self.silence_blocks = 0
                 if self.state == State.DIALOG_MODE:
@@ -114,6 +129,7 @@ class VoiceAssistant:
                 sentence_audio = np.concatenate(self.current_sentence)
                 self.current_sentence = []
                 self.silence_blocks = 0
+                self.cache = {'in_cache': []}  # 重置 VAD 缓存
 
                 text = self.asr(sentence_audio)
                 if text:
@@ -191,6 +207,7 @@ class VoiceAssistant:
         thread.start()
 
         with sd.InputStream(
+            device=DEVICE_INPUT_INDEX,
             channels=1,
             samplerate=SAMPLE_RATE,
             callback=self.audio_callback,

@@ -12,3 +12,9 @@ pip install torch torchvision torchaudio --index-url https://download.pytorch.or
 pip3 install -r requirements.txt
 
 ```
+
+
+
+main.py:debug版
+main2.py:onnx版
+main3.py:原生funasr
