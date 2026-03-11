@@ -1,189 +1,232 @@
 import time
 import numpy as np
 import sounddevice as sd
-import os
-import soundfile as sf
 import threading
-from config import WAKEUP_KEYWORDS, SAMPLE_RATE, DEVICE, ENERGY_THRESHOLD, vad, paraformer, punc, streaming
-from funasr_onnx import CT_Transformer, Paraformer
+from enum import Enum
+from queue import Queue, Empty
+from LLM.LLM import LLM
+from config import WAKEUP_KEYWORDS, SAMPLE_RATE, ENERGY_THRESHOLD, DEVICE_INPUT_INDEX, PARAFORMER, PUNC, VAD
+from funasr_onnx import CT_Transformer, Paraformer, Fsmn_vad_online
+
+
+# ==============================
+# 状态机
+# ==============================
+
+class State(Enum):
+    LISTEN_WAKEUP = 0
+    DIALOG_MODE = 1
+
+
+# ==============================
+# 语音助手
+# ==============================
 
 class VoiceAssistant:
+
     def __init__(self):
+
         print("正在加载模型...")
-        self.asr = Paraformer(paraformer, batch_size=1, quantize=True)
-        self.ct = CT_Transformer(punc)
+        self.asr = Paraformer(PARAFORMER, batch_size=1, quantize=True)
+        self.ct = CT_Transformer(PUNC)
+        self.vad = Fsmn_vad_online(VAD, batch_size=1, quantize=True)
+        self.llm = LLM()
+        self.cache = {'in_cache': []}
+        self.flag = False
         print("模型加载完成。")
 
-        self.ENERGY_THRESHOLD = ENERGY_THRESHOLD
-        # 共享状态
-        self.buffer = np.array([], dtype=np.float32)
-        self.buffer_lock = threading.Lock()
-        self.capturing_command = False
-        self.command_chunks: list[np.ndarray] = []
-        self.chunks: list[np.ndarray] = []
-        self.silence_duration  = 0
+        self.energy_threshold = ENERGY_THRESHOLD
 
-    @staticmethod
-    def contains_wakeup_keyword(text: str) -> bool:
-        """判断文本是否包含唤醒词"""
-        for kw in WAKEUP_KEYWORDS:
-            if kw in text:
-                return True
-        return False
-    
-    def calibrate_noise(self, duration=2.0, sample_rate=16000, chunk_size=512):
-        """启动时采集 2 秒环境噪声，计算平均 RMS + 安全余量"""
-        print("请保持安静，正在校准环境噪声...")
-        noise_samples = []
-        total_frames = int(duration * sample_rate / chunk_size)
-        
-        # 临时录音回调（仅用于校准）
-        def temp_callback(indata, frames, time_info, status):
-            if status:
-                print(status)
-            chunk = indata[:, 0].astype(np.float32)
-            noise_samples.append(chunk)
-        
-        # 启动短暂录音（假设你用 sounddevice）
-        import sounddevice as sd
-        with sd.InputStream(
-            callback=temp_callback,
-            channels=1,
-            samplerate=sample_rate,
-            blocksize=chunk_size,
-            dtype='float32'
-        ):
-            time.sleep(duration)
-        
-        # 计算平均噪声能量
-        if noise_samples:
-            all_noise = np.concatenate(noise_samples)
-            avg_rms = np.sqrt(np.mean(all_noise ** 2))
-            # 阈值 = 噪声均值 × 3~5 倍（安全余量）
-            self.ENERGY_THRESHOLD = max(avg_rms * 4, 0.005)  # 至少 0.005 防过低
-            print(f"✅ 噪声校准完成: avg_rms={avg_rms:.5f}, 阈值={self.ENERGY_THRESHOLD:.5f}")
-        else:
-            print("⚠️ 校准失败，使用默认阈值")
+        # 线程安全队列
+        self.audio_queue = Queue()
 
-    def is_speech(self, frame):
-        rms = np.sqrt(np.mean(frame ** 2))
-        # print(f"RMS: {rms:.6f}")
-        return rms > self.ENERGY_THRESHOLD
+        # 状态机
+        self.state = State.LISTEN_WAKEUP
+
+        # 控制变量
+        self.running = True
+
+        # 当前句缓存
+        self.current_sentence = []
+
+        # 静音检测
+        self.silence_blocks = 0
+        self.silence_limit_sentence = 15        # 句子结束判断（约0.45s）
+        self.silence_limit_dialog = 200        # 对话超时退出（约6s）
+
+        self.dialog_silence_blocks = 0
+
+
+    # ==============================
+    # 基础工具函数
+    # ==============================
+
+    def contains_wakeup_keyword(self, text: str) -> bool:
+        return any(kw in text for kw in WAKEUP_KEYWORDS)
+
+    # def is_speech(self, frame: np.ndarray) -> bool:
+    #     rms = np.sqrt(np.mean(frame ** 2))
+    #     return rms > self.energy_threshold
     
+    def is_speech(self, chunk, cache) -> bool:
+        # 使用 VAD 模型判断是否有语音
+        res = self.vad(audio_in=chunk, param_dict=cache)
+        # print(f"VAD 输出: {res}")
+        if res:
+            print(res)
+            for star, end in res[0]:
+                if star >= 0 and end == -1:
+                    self.flag = True
+                elif end >= 0 and star == -1:
+                    self.flag = False
+        return self.flag  
+
+    # ==============================
+    # 音频采集回调
+    # ==============================
+
     def audio_callback(self, indata, frames, time_info, status):
-        """录音回调，主线程持续执行"""
         if status:
             print(status)
-        chunk = indata[:, 0].astype(np.float32)
-        # print(f"录制到音频块，长度: {len(chunk)}")
-        if self.is_speech(chunk):
-            self.silence_duration  = 0
-            with self.buffer_lock:
-                self.chunks.append(chunk)
-        else:
-            # print("检测到静音，正在分析...")
-            self.silence_duration  += 1
-        if self.silence_duration  > 100:
-            # print("当前处于待唤醒状态,正在等待唤醒词", WAKEUP_KEYWORDS)
-            self.capturing_command = False
-            self.chunks = []
 
+        chunk = indata[:, 0].astype(np.float32)
+        self.audio_queue.put(chunk)
+
+
+    # ==============================
+    # 后台检测线程
+    # ==============================
 
     def detection_worker(self):
-        """后台线程：实时识别唤醒词并在唤醒后收集命令"""
-        print("后台唤醒检测线程已启动。")
-        while True:
-            time.sleep(0.1)
-            # 认为一句话结束的条件：连续 15 个回调周期没有检测到语音输入
-            if self.silence_duration  < 15:
+
+        print("后台线程已启动")
+
+        while self.running:
+
+            try:
+                chunk = self.audio_queue.get(timeout=0.1)
+            except Empty:
                 continue
-            if not self.capturing_command:
-                with self.buffer_lock:
-                    buf = np.concatenate(self.chunks) if self.chunks else np.array([], dtype=np.float32)
-                    self.chunks = []
-                if len(buf) > 0:                        
-                    # print("检测到音频输入，正在识别...", len(buf) / SAMPLE_RATE, "秒")
-                    text = self.asr(buf)
-                    if text:
-                        text = text[0]["preds"]
-                    else:
-                        print("⚠️ ASR 未返回文本结果。")
-                    if len(text) >= 2:
-                        text = self.ct(text)[0]
-                    #=================================================
-                    debug_dir = "debug_audio"
-                    os.makedirs(debug_dir, exist_ok=True)
-                    timestamp = time.strftime("%Y%m%d-%H%M%S")
-                    base_name = f"buf_{timestamp}"
-                    wav_path = os.path.join(debug_dir, f"{base_name}.wav")
-                    txt_path = os.path.join(debug_dir, f"{base_name}.txt")
-                    sf.write(wav_path, buf, samplerate=16000)
-                    print(f"[DEBUG] 音频已保存: {wav_path}")
-                    with open(txt_path, "w", encoding="utf-8") as f:
-                        f.write(text)
-                    print(f"[DEBUG] 文本已保存: {txt_path}")
-                    #=================================================
-                    print(f"[唤醒识别结果] {text}")
-                    if self.contains_wakeup_keyword(text):
-                        print("✅ 唤醒成功！")
-                        with self.buffer_lock:
-                            self.capturing_command = True
-                    
+            
+            if self.is_speech(chunk, self.cache):
+                self.current_sentence.append(chunk)
+                self.silence_blocks = 0
+                if self.state == State.DIALOG_MODE:
+                    self.dialog_silence_blocks = 0
+            else:
+                self.silence_blocks += 1
+                if self.state == State.DIALOG_MODE:
+                    self.dialog_silence_blocks += 1
 
-            if self.capturing_command:
-                with self.buffer_lock:
-                    buf = np.concatenate(self.chunks) if self.chunks else np.array([], dtype=np.float32)
-                if len(buf) > 0:
-                    # text = self.asr_model.generate(input=buf, batch_size_s=300)[0]["text"]
-                    text = self.asr(buf)
-                    if text:
-                        text = text[0]["preds"]
-                    else:
-                        print("⚠️ ASR 未返回文本结果。")
-                    if not text or len(text.strip()) < 2:
-                        text = text.strip()
-                    else:
-                        text = self.ct(text)[0]
+            # ==========================
+            # 句子结束判定
+            # ==========================
 
-                    print(f"[用户指令] {text}")
-                    if text:
-                        print("🤖 回复：好的，我已经收到你的指令了！")
-                        if "退出" in text or "结束" in text:
-                            running = False
-                            print("👋 再见！")
-                        elif "时间" in text:
-                            from datetime import datetime
-                            now = datetime.now().strftime("%Y年%m月%d日 %H点%M分")
-                            print(f"🕒 当前时间是：{now}")
-                    else:
-                        print("⚠️ 未检测到有效指令。")
-                # print("-" * 40)
-                self.chunks = []
-                
+            if self.silence_blocks < self.silence_limit_sentence:
+                continue
+
+            if self.current_sentence:
+                sentence_audio = np.concatenate(self.current_sentence)
+                self.current_sentence = []
+                self.silence_blocks = 0
+                self.cache = {'in_cache': []}  # 重置 VAD 缓存
+
+                text = self.asr(sentence_audio)
+                if text:
+                    text = text[0]["preds"]
+                else:
+                    continue
+
+                if len(text) >= 2:
+                    text = self.ct(text)[0]
+
+                print(f"[识别结果] {text}")
+
+                self.process_text(text)
+
+            # ==========================
+            # 对话模式静音超时
+            # ==========================
+
+            if self.state == State.DIALOG_MODE:
+                if self.dialog_silence_blocks > self.silence_limit_dialog:
+                    print("⏳ 长时间未说话，退出对话模式")
+                    self.state = State.LISTEN_WAKEUP
+                    self.dialog_silence_blocks = 0
+
+
+    # ==============================
+    # 文本处理（状态机核心）
+    # ==============================
+
+    def process_text(self, text: str):
+
+        if self.state == State.LISTEN_WAKEUP:
+
+            if self.contains_wakeup_keyword(text):
+                print("✅ 唤醒成功，进入对话模式")
+                self.state = State.DIALOG_MODE
+                self.handle_dialog(text)
+            else:
+                print("未检测到唤醒词")
+
+        elif self.state == State.DIALOG_MODE:
+
+            # 用户主动退出
+            if "退出" in text or "结束" in text:
+                print("👋 已退出对话模式")
+                self.state = State.LISTEN_WAKEUP
+                return
+
+            # 正常多轮交互
+            self.handle_dialog(text)
+
+
+    # ==============================
+    # 对话处理
+    # ==============================
+      
+    def handle_dialog(self, text):
+
+        print("用户:", text)
+
+        reply = self.llm.chat(text)
+
+        print("助手:", reply)
+
+    # ==============================
+    # 主函数
+    # ==============================
 
     def run(self):
-        """启动录音流并让后台线程负责分析"""
-        detection_thread = threading.Thread(target=self.detection_worker, daemon=True)
-        detection_thread.start()
+
+        thread = threading.Thread(
+            target=self.detection_worker,
+            daemon=True
+        )
+        thread.start()
 
         with sd.InputStream(
+            device=DEVICE_INPUT_INDEX,
             channels=1,
             samplerate=SAMPLE_RATE,
             callback=self.audio_callback,
             blocksize=int(SAMPLE_RATE * 0.03),
         ):
-            print("开始录音，主线程负责采集音频。")
+            print("🎙 开始监听唤醒词...")
             try:
-                while True:
-                    time.sleep(1)
+                while self.running:
+                    time.sleep(0.5)
             except KeyboardInterrupt:
-                print("\n👋 退出程序。")
+                self.running = False
 
+        print("程序结束")
+
+
+# ==============================
+# 入口
+# ==============================
 
 if __name__ == "__main__":
     assistant = VoiceAssistant()
-    # assistant.calibrate_noise() 
-    try:
-        assistant.run()
-    except KeyboardInterrupt:
-        print("\n👋 退出程序。")
+    assistant.run()
