@@ -1,7 +1,7 @@
 # 快速开始
 
 ```
-D:\env\conda\Scripts\activate && conda activate base
+D:\conda\Scripts\activate && conda activate base
 
 conda create -n assist python=3.10 -y
 

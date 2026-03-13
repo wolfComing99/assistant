@@ -4,3 +4,4 @@ funasr_onnx
 sounddevice
 soundfile
 numpy 
+requests

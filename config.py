@@ -13,3 +13,6 @@ PUNC = './models/iic/punc_ct-transformer_cn-en-common-vocab471067-large'
 STREAMING = './models/iic/speech_paraformer-large_asr_nat-zh-cn-16k-common-vocab8404-online'
 SENSEVOICE = './models/iic/SenseVoiceSmall'
 
+# LLM API
+OPENCLAW_REQUEST_KEY = "demo-001"
+
