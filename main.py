@@ -4,10 +4,10 @@ import sounddevice as sd
 import threading
 from enum import Enum
 from queue import Queue, Empty
-from LLM.openclaw import OpenClawClient
+from LLM.LLM import LLM
 from config import WAKEUP_KEYWORDS, SAMPLE_RATE, ENERGY_THRESHOLD, DEVICE_INPUT_INDEX, PARAFORMER, PUNC, VAD, OPENCLAW_REQUEST_KEY
 from funasr_onnx import CT_Transformer, Paraformer, Fsmn_vad_online
-
+from LLM.LLMApi import call_chatbot
 
 # ==============================
 # 状态机
@@ -30,7 +30,7 @@ class VoiceAssistant:
         self.asr = Paraformer(PARAFORMER, batch_size=1, quantize=True)
         self.ct = CT_Transformer(PUNC)
         self.vad = Fsmn_vad_online(VAD, batch_size=1, quantize=True)
-        self.llm = OpenClawClient()
+        self.llm = LLM(model="Qwen/Qwen2-1.5B-Instruct", base_url="http://172.17.4.136:8126/v1")
         self.cache = {'in_cache': []}
         self.flag = False
         print("模型加载完成。")
@@ -191,9 +191,7 @@ class VoiceAssistant:
         print("用户:", text)
 
         try:
-            result = self.llm.chat(OPENCLAW_REQUEST_KEY, text)
-            # 接口约定返回 JSON key-value，优先取配置的请求 key 对应字段。
-            reply = str(result.get(OPENCLAW_REQUEST_KEY) or next(iter(result.values()), ""))
+            reply = call_chatbot(text)
         except Exception as e:
             reply = f"LLM接口异常: {str(e)}"
 

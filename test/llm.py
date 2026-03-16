@@ -1,7 +1,7 @@
 from LLM.LLM import LLM
 from LLM.LLMApi import call_chatbot
 
-assist = LLM()
+assist = LLM(model="Qwen/Qwen2-1.5B-Instruct", base_url="http://172.17.4.136:8126/v1",)
 # 从键盘读入文本指令
 if(input("是否使用流式接口？yes/no: ").lower() == "yes"):
     while True:

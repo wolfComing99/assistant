@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
 from typing import Any, Dict
 
 import requests
@@ -48,5 +49,26 @@ class OpenClawClient:
 
 if __name__ == "__main__":
 	client = OpenClawClient()
-	result = client.chat("demo-001", "今天福州天气")
-	print(result)
+    # 测试响应速度
+	for i in range(10):
+		start_time = time.time()
+		try:
+			text = "把我带到电梯口"
+			print(f"请求 {i+1}: 发送 '{text}'")
+			result = client.chat("demo-001", text)
+			print(f"响应 {i+1}: {result}")
+		except Exception as e:
+			print(f"请求异常: {e}")
+		elapsed = time.time() - start_time
+		print(f"响应时间: {elapsed:.2f} 秒")
+	# while True:
+	# 	text = input("请输入对话内容 (输入 '退出' 结束): ")
+	# 	if "退出" in text:
+	# 		print("已退出测试")
+	# 		break
+	# 	try:
+	# 		result = client.chat("demo-001", text)
+	# 		reply = str(result.get("demo-001") or next(iter(result.values()), ""))
+	# 		print(f"助手回复: {reply}")
+	# 	except Exception as e:
+	# 		print(f"请求异常: {e}")

@@ -11,7 +11,7 @@ class LLM:
         self,
         model: str = "qwen3:4b",
         base_url: str = "http://localhost:11434/v1",
-        api_key: str = "ollama",  # Ollama 不校验 key，任意值即可
+        api_key: str = "ollama",  # Ollama 不校验 key，任意值即可 vLLM 不验证 key，随便填
     ):
         self.model = model
         self.client = OpenAI(
@@ -31,6 +31,7 @@ class LLM:
         普通对话（非流式）
         """
         try:
+            print(f"LLM请求: model={self.model}, text={text}")
             response = self.client.chat.completions.create(
                 model=self.model,
                 messages=[
