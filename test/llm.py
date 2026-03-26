@@ -1,29 +1,21 @@
 from LLM.LLM import LLM
-from LLM.LLMApi import call_chatbot
+from config import LLM_MODEL, LLM_BASE_URL, LLM_API_KEY
+import time
 
-assist = LLM(model="Qwen/Qwen2-1.5B-Instruct", base_url="http://172.17.4.136:8126/v1",)
-# 从键盘读入文本指令
-if(input("是否使用流式接口？yes/no: ").lower() == "yes"):
-    while True:
+assist = LLM(model=LLM_MODEL, base_url=LLM_BASE_URL, api_key=LLM_API_KEY)
 
-        text = input("用户: ")
+while True:
 
-        print("助手:", end="", flush=True)
+    text = input("用户: ")
 
-        for chunk in assist.chat_stream(text):
-            print(chunk, end="", flush=True)
+    if text == "退出":
+        break
 
-        print()
-else:
-    while True:
+    start_time = time.perf_counter()
+    reply = assist.chat(text)
+    total_time = time.perf_counter() - start_time
 
-        text = input("用户: ")
-
-        if text == "退出":
-            break
-
-        reply = assist.chat(text)
-
-        print("助手:", reply)
+    print("助手:", reply)
+    print(f"总耗时: {total_time:.2f}s")
 
 
