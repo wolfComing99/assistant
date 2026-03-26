@@ -8,7 +8,7 @@ from enum import Enum
 from collections import deque
 from queue import Queue, Empty
 from LLM.LLM import LLM
-from config import WAKEUP_KEYWORDS, SAMPLE_RATE, ENERGY_THRESHOLD, DEVICE_INPUT_INDEX, PARAFORMER, PUNC, VAD
+from config import WAKEUP_KEYWORDS, SAMPLE_RATE, DEVICE_INPUT_INDEX, PARAFORMER, PUNC, VAD
 from funasr_onnx import CT_Transformer, Paraformer, Fsmn_vad_online
 
 
@@ -36,8 +36,6 @@ class VoiceAssistant:
         self.llm = LLM()
         print("模型加载完成。")
 
-        self.energy_threshold = ENERGY_THRESHOLD
-
         # 线程安全队列
         self.audio_queue = Queue()
 
@@ -53,14 +51,14 @@ class VoiceAssistant:
         # VAD 头尾补偿，减少句首句尾截断
         self.cache = {'in_cache': []}
         self.speeching = False
-        self.head_padding_chunks = 8   # 约 240ms（8 * 30ms）
-        self.tail_padding_chunks = 8  # 约 240ms（8 * 30ms）
+        self.head_padding_chunks = 10   # 约 300ms（10 * 30ms）
+        self.tail_padding_chunks = 10  # 约 300ms（10 * 30ms）
         self.pre_speech_buffer = deque(maxlen=self.head_padding_chunks)
         self.is_silence = self.tail_padding_chunks
 
-        # 静音检测
-        self.silence_blocks = 0
-        self.silence_limit = 2000        # 对话超时退出（约60s）
+        # 对话超时检测
+        self.dialog_timeout_seconds = 60
+        self.dialog_silence_started_at = None
         # debug 音频保存
         self.debug_audio_dir = "./debug_audio"
         os.makedirs(self.debug_audio_dir, exist_ok=True)
@@ -69,7 +67,6 @@ class VoiceAssistant:
 
     def reset_sentence_state(self):
         self.current_sentence = []
-        self.silence_blocks = 0
         self.is_silence = self.tail_padding_chunks
         self.cache = {'in_cache': []}
 
@@ -118,21 +115,20 @@ class VoiceAssistant:
             self.pre_speech_buffer.clear()
 
         self.current_sentence.append(chunk)
+        self.is_silence = self.tail_padding_chunks  # 重置尾音补偿计数
 
         if self.state == State.DIALOG_MODE:
-            self.silence_blocks = 0
+            self.dialog_silence_started_at = None
 
     def on_silence_chunk(self, chunk):
         # 尚未进入语音段时，持续缓存少量前导音频
         if not self.current_sentence:
             self.pre_speech_buffer.append(chunk)
-        else:
-            # 语音结束后继续保留少量尾音，补偿句尾
-            if self.is_silence > 0:
-                self.current_sentence.append(chunk)
-                self.is_silence -= 1
-            elif self.state == State.DIALOG_MODE:
-                    self.silence_blocks += 1
+            if self.state == State.DIALOG_MODE and self.dialog_silence_started_at is None:
+                self.dialog_silence_started_at = time.monotonic()
+        elif self.is_silence > 0:
+            self.current_sentence.append(chunk)
+            self.is_silence -= 1
 
     def transcribe_current_sentence(self):
         if not self.current_sentence:
@@ -154,10 +150,16 @@ class VoiceAssistant:
         return text
 
     def check_dialog_timeout(self):
-        if self.state == State.DIALOG_MODE and self.silence_blocks > self.silence_limit:
+        if self.state != State.DIALOG_MODE:
+            return
+
+        if self.dialog_silence_started_at is None:
+            return
+
+        if time.monotonic() - self.dialog_silence_started_at >= self.dialog_timeout_seconds:
             print("⏳ 长时间未说话，退出对话模式")
             self.state = State.LISTEN_WAKEUP
-            self.silence_blocks = 0
+            self.dialog_silence_started_at = None
 
     # ==============================
     # 音频采集回调
@@ -184,6 +186,7 @@ class VoiceAssistant:
             try:
                 chunk = self.audio_queue.get(timeout=0.1)
             except Empty:
+                self.check_dialog_timeout()
                 continue
             
             speech_active = self.is_speech(chunk, self.cache)
@@ -192,6 +195,7 @@ class VoiceAssistant:
                 self.on_speech_chunk(chunk)
             else:
                 self.on_silence_chunk(chunk)
+                self.check_dialog_timeout()
 
             # ==========================
             # 句子结束判定
@@ -202,7 +206,7 @@ class VoiceAssistant:
                     print(f"[识别结果] {text}")
                     self.process_text(text)
 
-            self.check_dialog_timeout()
+            
 
 
     # ==============================
@@ -217,11 +221,13 @@ class VoiceAssistant:
         if self.state == State.LISTEN_WAKEUP:
             print("✅ 唤醒成功，进入对话模式")
             self.state = State.DIALOG_MODE
+            self.dialog_silence_started_at = time.monotonic()
 
         # 用户主动退出
         if "退出" in text or "结束" in text:
             print("👋 已退出对话模式")
             self.state = State.LISTEN_WAKEUP
+            self.dialog_silence_started_at = None
             return
 
         # 正常多轮交互
