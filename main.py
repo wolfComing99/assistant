@@ -7,8 +7,14 @@ import threading
 from enum import Enum
 from collections import deque
 from queue import Queue, Empty
+
+# DeepFilterNet 在当前环境下强制使用 CPU，避免 CUDA 架构不兼容报错
+os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+
+import torch
+from df import enhance, init_df
 from LLM.LLM import LLM
-from config import WAKEUP_KEYWORDS, SAMPLE_RATE, DEVICE_INPUT_INDEX, PARAFORMER, PUNC, VAD
+from config import WAKEUP_KEYWORDS, SAMPLE_RATE, DEVICE_INPUT_INDEX, PARAFORMER, PUNC, VAD, ENABLE_DENOISE, ENABLE_SAVE_DEBUG_AUDIO
 from funasr_onnx import CT_Transformer, Paraformer, Fsmn_vad_online
 
 
@@ -33,6 +39,12 @@ class VoiceAssistant:
         self.asr = Paraformer(PARAFORMER, batch_size=1, quantize=True)
         self.ct = CT_Transformer(PUNC)
         self.vad = Fsmn_vad_online(VAD, batch_size=1, quantize=True)
+        self.enable_denoise = ENABLE_DENOISE
+        self.enable_save_debug_audio = ENABLE_SAVE_DEBUG_AUDIO
+        self.df_model = None
+        self.df_state = None
+        if self.enable_denoise:
+            self.df_model, self.df_state, _ = init_df()
         self.llm = LLM()
         print("模型加载完成。")
 
@@ -70,17 +82,35 @@ class VoiceAssistant:
         self.is_silence = self.tail_padding_chunks
         self.cache = {'in_cache': []}
 
-    def save_debug_audio(self, audio: np.ndarray):
-        """保存每句进入 ASR 的音频，便于回听调试。"""
+    def save_debug_audio_input(self, asr_audio: np.ndarray):
+        """保存每句送入 ASR 的音频。"""
         try:
             import soundfile as sf
 
             self.debug_audio_index += 1
-            file_name = f"asr_{self.debug_audio_index:04d}.wav"
-            file_path = os.path.join(self.debug_audio_dir, file_name)
-            sf.write(file_path, audio, SAMPLE_RATE)
-            print(f"[DEBUG] 已保存识别音频: {file_path}")
-            return file_path
+            asr_name = f"asr_{self.debug_audio_index:04d}_input.wav"
+            asr_path = os.path.join(self.debug_audio_dir, asr_name)
+            sf.write(asr_path, asr_audio, SAMPLE_RATE)
+            print(f"[DEBUG] 已保存ASR输入音频: {asr_path}")
+            return asr_path
+        except Exception as e:
+            print(f"[WARN] 保存调试音频失败: {e}")
+            return None
+
+    def save_debug_audio_compare(self, before_audio: np.ndarray, after_audio: np.ndarray):
+        """保存每句降噪前后音频，便于对比调试。"""
+        try:
+            import soundfile as sf
+
+            self.debug_audio_index += 1
+            before_name = f"asr_{self.debug_audio_index:04d}_before.wav"
+            after_name = f"asr_{self.debug_audio_index:04d}_after.wav"
+            before_path = os.path.join(self.debug_audio_dir, before_name)
+            after_path = os.path.join(self.debug_audio_dir, after_name)
+            sf.write(before_path, before_audio, SAMPLE_RATE)
+            sf.write(after_path, after_audio, SAMPLE_RATE)
+            print(f"[DEBUG] 已保存对比音频: {before_path} | {after_path}")
+            return before_path, after_path
         except Exception as e:
             print(f"[WARN] 保存调试音频失败: {e}")
             return None
@@ -135,10 +165,19 @@ class VoiceAssistant:
             return None
 
         sentence_audio = np.concatenate(self.current_sentence)
+        sentence_audio_before = sentence_audio.copy()
         self.reset_sentence_state()
 
-        # 在送入 ASR 前保存调试音频
-        self.save_debug_audio(sentence_audio)
+        if self.enable_denoise:
+            sentence_audio = self.denoise_audio(sentence_audio)
+
+        if self.enable_save_debug_audio:
+            if self.enable_denoise:
+                # 启用降噪时，保存降噪前后两份音频
+                self.save_debug_audio_compare(sentence_audio_before, sentence_audio)
+            else:
+                # 未启用降噪时，保存送入 ASR 前的音频
+                self.save_debug_audio_input(sentence_audio_before)
 
         result = self.asr(sentence_audio)
         if not result:
@@ -148,6 +187,13 @@ class VoiceAssistant:
         if len(text) >= 2:
             text = self.ct(text)[0]
         return text
+
+    def denoise_audio(self, audio: np.ndarray) -> np.ndarray:
+        """使用 DeepFilterNet 对整句音频做降噪。"""
+        audio_tensor = torch.from_numpy(audio).float().unsqueeze(0)
+        with torch.no_grad():
+            enhanced = enhance(self.df_model, self.df_state, audio_tensor)
+        return enhanced.squeeze(0).cpu().numpy().astype(np.float32)
 
     def check_dialog_timeout(self):
         if self.state != State.DIALOG_MODE:
@@ -265,6 +311,7 @@ class VoiceAssistant:
             samplerate=SAMPLE_RATE,
             callback=self.audio_callback,
             blocksize=int(SAMPLE_RATE * 0.03),
+            latency='low'
         ):
             print("🎙 开始监听唤醒词...")
             try:

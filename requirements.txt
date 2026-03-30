@@ -4,5 +4,9 @@ funasr_onnx
 sounddevice
 soundfile
 numpy 
+scipy
 requests
 openai 
+portaudio
+deepfilternet
+pyrnnoise

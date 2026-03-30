@@ -10,11 +10,8 @@ conda activate det
 
 pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
 
-# 先安装funasr，用官方源
-pip install funasr -i https://pypi.org/simple/
-
-# 再安装剩余依赖
-pip install -r requirements.txt -i https://pypi.org/simple/
+# 安装依赖
+pip install -r requirements.txt 
 
 ```
 
