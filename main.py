@@ -288,8 +288,8 @@ class VoiceAssistant:
 
         print("用户:", text)
 
-        # reply = self.llm.chat(text)
-        reply = '这是一个测试回复。'  # 模拟回复
+        reply = self.llm.chat(text)
+        # reply = '这是一个测试回复。'  # 模拟回复
 
         print("助手:", reply)
 
