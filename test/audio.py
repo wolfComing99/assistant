@@ -20,8 +20,11 @@ device_id = 18        # 使用默认输入设备；若要指定，填入你的�
 print("正在列出可用输入设备...")
 devices = sd.query_devices()
 for i, dev in enumerate(devices):
-    if dev['max_input_channels'] > 0:
-        print(f"[{i}] {dev['name']} (采样率: {dev['default_samplerate']})")
+    # if dev['max_input_channels'] > 0:
+    print(f"[{i}] {dev['name']} (采样率: {dev['default_samplerate']}) 输入通道: {dev['max_input_channels']}")
+
+
+
 
 # audio_data = sd.rec(
 #     int(duration * sample_rate),
